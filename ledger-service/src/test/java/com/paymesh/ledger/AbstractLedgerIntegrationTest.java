@@ -20,7 +20,7 @@ abstract class AbstractLedgerIntegrationTest {
 	static final String APP_PASSWORD = "test_ledger_app";
 
 	static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(
-			DockerImageName.parse("postgres:17.4-alpine3.21")
+			DockerImageName.parse("postgres:17.12-alpine3.24")
 	)
 			.withDatabaseName("ledger_db")
 			.withInitScript("db/test-init-roles.sql");
