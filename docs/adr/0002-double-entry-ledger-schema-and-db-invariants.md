@@ -26,7 +26,15 @@ Specifically, we must close five subtle database loopholes:
   $$\text{balance\_minor} = \sum \text{CREDIT} - \sum \text{DEBIT}$$
 - Standard accounts enforce `allow_overdraft = FALSE` via `CHECK (allow_overdraft OR balance_minor >= 0)`.
 - `SYSTEM_FUNDING` accounts enforce `allow_overdraft = TRUE` (`CHECK`), acting as the contra-liability issuer so the global sum across all accounts in a currency is always `0`.
-- **Hot-lock rule:** `SYSTEM_FUNDING` may participate **only** in `tx_type IN ('FUNDING', 'REVERSAL')`. A `BEFORE INSERT` trigger on `journal_entries` rejects any `TRANSFER`, `RESERVE`, or `CAPTURE` referencing `SYSTEM_FUNDING` (SQLSTATE `23514`). Transfer and saga benchmarks pre-fund wallets beforehand and never touch `SYSTEM_FUNDING` during measured runs.
+- **Hot-lock rule & `REVERSAL` mirroring (`V2`):**
+  - `SYSTEM_FUNDING` may participate **only** in `tx_type = 'FUNDING'`, or in `tx_type = 'REVERSAL'` **only** when the entry mirrors an existing entry of `reversal_of_tx_id` (`account_id`, `currency`, `amount_minor`, opposite `direction`). Transfer and saga benchmarks pre-fund wallets beforehand and never touch `SYSTEM_FUNDING` during measured runs.
+  - `journal_transactions` enforces `chk_journal_tx_reversal_link_required` (`REVERSAL`/`RELEASE` require non-null `reversal_of_tx_id`; `FUNDING`/`TRANSFER`/`RESERVE`/`CAPTURE` require `NULL`). `RELEASE` may reverse only `RESERVE`, and `REVERSAL` may reverse only `FUNDING`, `TRANSFER`, or `CAPTURE`, never an uncommitted transaction in the same SQL transaction.
+  - At `COMMIT`, `verify_journal_transaction_balanced()` performs a `FULL OUTER JOIN` multiset comparison verifying that every `REVERSAL` or `RELEASE` transaction **exactly mirrors** all entries of its `reversal_of_tx_id` with flipped `DEBIT <-> CREDIT` directions and identical `(account_id, currency, amount_minor, count)`.
+
+### 6. Forward-Only Migrations & Column / State-Machine Hardening (`V2`)
+- `V1__ledger_schema.sql` is kept immutable and hardened via `V2__harden_ledger_invariants_and_grants.sql` so existing Flyway-initialized databases upgrade cleanly without checksum mismatches.
+- `ledger_app` has table-wide `UPDATE` revoked and holds column-level `UPDATE` only on `(status, balance_minor, version, updated_at)` in `accounts` and `(status, resolution_tx_id, version, updated_at)` in `ledger_reservations`.
+- `BEFORE UPDATE` triggers enforce immutable identity/policy columns (`allow_overdraft`, `account_type`, `currency`, `external_id`, reservation accounts/amounts), strictly increasing `version`, zero-balance requirement before closing an account (`CLOSED` is terminal), and one-way reservation state transitions (`RESERVED -> CAPTURED | RELEASED` only).
 
 ### 3. Zero-Sum Enforcement Including the Zero-Entry Case
 - `verify_journal_transaction_balanced()` is registered as a `DEFERRABLE INITIALLY DEFERRED` `CONSTRAINT TRIGGER` on **both** `journal_transactions` (`AFTER INSERT`) and `journal_entries` (`AFTER INSERT`).

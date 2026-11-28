@@ -30,11 +30,11 @@ We also need database isolation that prevents runtime application code from bypa
    - **Boundary:** Autonomous external-rail simulator (gRPC saga participant for clearing) and Kafka consumer/projection owner (`processed_events`, dead-letter handling).
    - **Why separate:** Provides a real network and database boundary for gRPC timeouts, unknown outcomes, compensation (`Release`), outbox relay consumption, and fault injection.
 
-In Phase 1, only `paymesh-contracts`, `ledger-service`, and core infrastructure (`postgres`, `redis`, `kafka`) are built and deployed. `orchestrator-service` and `settlement-service` are added in their respective phases.
+In Phase 1, only `paymesh-contracts`, `ledger-service`, and core infrastructure (`postgres`, `redis`, `kafka`) are built and deployed. `orchestrator-service` and `settlement-service` are added in their respective phases. **Prometheus, Grafana, and OpenTelemetry Collector are intentionally not in `docker-compose.yml` during Phase 1** (`OTEL_*_EXPORT_ENABLED=false` by default) and will be added in Phase 7 (Observability, benchmarks, README).
 
 ### 2. Single PostgreSQL Instance with Three Databases and Dual-Role Separation
 
-We run one pinned PostgreSQL container (`postgres:17.4-alpine3.21`) hosting three isolated databases:
+We run one pinned PostgreSQL container (`postgres:17.12-alpine3.24`) hosting three isolated databases:
 - `ledger_db`
 - `orchestrator_db`
 - `settlement_db`
@@ -43,10 +43,22 @@ We run one pinned PostgreSQL container (`postgres:17.4-alpine3.21`) hosting thre
 
 Within each database, privileges are split between two non-superuser roles:
 - **`<svc>_migrator`**: Owns `SCHEMA public` and all tables, sequences, functions, and triggers. Used **only** by Flyway during startup migrations.
-- **`<svc>_app`**: Used by the Spring Boot runtime `DataSource`. Does **not** own any table or schema, so it cannot run `DROP TRIGGER`, `ALTER TABLE ... DISABLE TRIGGER`, `DROP TABLE`, or `CREATE OR REPLACE FUNCTION`. Receives minimal DML grants:
+- **`<svc>_app`**: Used by the Spring Boot runtime `DataSource`. Does **not** own any table or schema, so it cannot run `DROP TRIGGER`, `ALTER TABLE ... DISABLE TRIGGER`, `DROP TABLE`, or `CREATE OR REPLACE FUNCTION`. Receives minimal column-scoped DML grants (tightened in `V2`):
   - `SELECT, INSERT` only on append-only tables (`journal_transactions`, `journal_entries`).
-  - `SELECT, INSERT, UPDATE` only on mutable state tables (`accounts`, `ledger_reservations`).
+  - `SELECT, INSERT` and column-restricted `UPDATE (status, balance_minor, version, updated_at)` on `accounts`.
+  - `SELECT, INSERT` and column-restricted `UPDATE (status, resolution_tx_id, version, updated_at)` on `ledger_reservations`.
   - **Zero** `DELETE` or `TRUNCATE` privileges anywhere.
+
+### 3. Pinned Compose Images & Loopback Port Bindings
+
+| Component | Pinned Image | Why This Tag |
+| :--- | :--- | :--- |
+| PostgreSQL | `postgres:17.12-alpine3.24` | Matches approved plan; verified on Docker Hub and aligned with Testcontainers. |
+| Redis | `redis:7.4.2-alpine3.21` | `redis:8.12-alpine3.23` from the initial draft does not exist on Docker Hub (`docker manifest inspect` failed); `7.4.2-alpine3.21` is verified and stable. |
+| Kafka | `apache/kafka:3.9.2` | Uses the `3.9.2` JVM image in Compose so `/opt/kafka/bin/kafka-broker-api-versions.sh` can perform a real Kafka protocol healthcheck (`apache/kafka-native:3.9.2` omits `/opt/kafka/bin/*.sh` CLI scripts and is reserved for Testcontainers `KafkaContainer` in Phase 4). |
+| `ledger-service` | `eclipse-temurin:21.0.6_7-jdk-alpine` / `jre-alpine` | Multi-stage build running as non-root `paymesh` user. |
+
+All host-published Compose ports (`5432`, `6379`, `9092`, `8081`) bind strictly to `127.0.0.1` so local development infrastructure is never exposed on `0.0.0.0`.
 
 ## Consequences
 
