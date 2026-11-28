@@ -1,0 +1,81 @@
+package com.paymesh.ledger.repository;
+
+import com.paymesh.ledger.domain.LedgerIntegrityReport;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+/**
+ * Read-only SQL checks verifying double-entry ledger invariants across the entire database.
+ */
+@Repository
+public class LedgerInvariantRepository {
+
+	private final JdbcClient jdbcClient;
+
+	public LedgerInvariantRepository(JdbcClient jdbcClient) {
+		this.jdbcClient = jdbcClient;
+	}
+
+	public LedgerIntegrityReport verifyInvariants() {
+		return jdbcClient.sql("""
+				WITH tx_totals AS (
+				    SELECT t.id,
+				           COUNT(e.id) AS entry_count,
+				           COALESCE(SUM(CASE WHEN e.direction = 'DEBIT' THEN e.amount_minor ELSE 0 END), 0)::BIGINT AS debit_sum,
+				           COALESCE(SUM(CASE WHEN e.direction = 'CREDIT' THEN e.amount_minor ELSE 0 END), 0)::BIGINT AS credit_sum
+				    FROM journal_transactions t
+				    LEFT JOIN journal_entries e ON e.transaction_id = t.id
+				    GROUP BY t.id
+				),
+				account_journal_totals AS (
+				    SELECT a.id,
+				           a.balance_minor,
+				           COALESCE(SUM(
+				               CASE
+				                   WHEN e.direction = 'CREDIT' THEN e.amount_minor
+				                   WHEN e.direction = 'DEBIT' THEN -e.amount_minor
+				                   ELSE 0
+				               END
+				           ), 0)::BIGINT AS journal_net_minor
+				    FROM accounts a
+				    LEFT JOIN journal_entries e ON e.account_id = a.id
+				    GROUP BY a.id, a.balance_minor
+				),
+				entry_totals AS (
+				    SELECT COALESCE(SUM(CASE WHEN direction = 'DEBIT' THEN amount_minor ELSE 0 END), 0)::BIGINT AS total_debits,
+				           COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount_minor ELSE 0 END), 0)::BIGINT AS total_credits
+				    FROM journal_entries
+				)
+				SELECT
+				    (SELECT COUNT(*) FROM tx_totals
+				     WHERE entry_count < 2 OR debit_sum <= 0 OR debit_sum <> credit_sum) AS unbalanced_transactions,
+				    (SELECT COUNT(*) FROM account_journal_totals
+				     WHERE balance_minor <> journal_net_minor) AS mismatched_account_balances,
+				    (SELECT COALESCE(SUM(balance_minor), 0)::BIGINT FROM accounts) AS global_balance_sum_minor,
+				    et.total_debits AS total_debit_minor,
+				    et.total_credits AS total_credit_minor
+				FROM entry_totals et
+				""")
+				.query((rs, rowNum) -> {
+					long unbalancedTransactions = rs.getLong("unbalanced_transactions");
+					long mismatchedAccountBalances = rs.getLong("mismatched_account_balances");
+					long globalBalanceSumMinor = rs.getLong("global_balance_sum_minor");
+					long totalDebitMinor = rs.getLong("total_debit_minor");
+					long totalCreditMinor = rs.getLong("total_credit_minor");
+					boolean balanced = unbalancedTransactions == 0
+							&& mismatchedAccountBalances == 0
+							&& globalBalanceSumMinor == 0
+							&& totalDebitMinor == totalCreditMinor;
+					return new LedgerIntegrityReport(
+							unbalancedTransactions,
+							mismatchedAccountBalances,
+							globalBalanceSumMinor,
+							totalDebitMinor,
+							totalCreditMinor,
+							balanced
+					);
+				})
+				.single();
+	}
+}
+
