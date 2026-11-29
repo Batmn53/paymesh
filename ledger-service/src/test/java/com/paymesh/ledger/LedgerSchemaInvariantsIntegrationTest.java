@@ -9,6 +9,7 @@ import com.paymesh.ledger.domain.AccountType;
 import com.paymesh.ledger.domain.LedgerIntegrityReport;
 import com.paymesh.ledger.repository.LedgerInvariantRepository;
 import com.paymesh.ledger.service.AccountService;
+import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -176,7 +177,7 @@ class LedgerSchemaInvariantsIntegrationTest extends AbstractLedgerIntegrationTes
 		assertTrue(report.balanced());
 		assertEquals(0L, report.unbalancedTransactions());
 		assertEquals(0L, report.mismatchedAccountBalances());
-		assertEquals(0L, report.globalBalanceSumMinor());
+		assertEquals(BigInteger.ZERO, report.globalBalanceSumMinor());
 	}
 
 	@Test
