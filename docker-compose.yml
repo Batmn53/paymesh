@@ -88,6 +88,8 @@ services:
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
       LEDGER_DB: ${LEDGER_DB:-ledger_db}
       LEDGER_MIGRATOR_USER: ${LEDGER_MIGRATOR_USER:-ledger_migrator}
       LEDGER_MIGRATOR_PASSWORD: ${LEDGER_MIGRATOR_PASSWORD:-paymesh_local_ledger_migrator}

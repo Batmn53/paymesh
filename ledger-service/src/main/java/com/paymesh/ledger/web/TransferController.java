@@ -1,9 +1,13 @@
 package com.paymesh.ledger.web;
 
+import com.paymesh.contracts.common.IdempotencyHeaders;
 import com.paymesh.ledger.domain.EntryDirection;
+import com.paymesh.ledger.domain.IdempotencyOperation;
 import com.paymesh.ledger.domain.JournalEntry;
 import com.paymesh.ledger.domain.JournalTransaction;
 import com.paymesh.ledger.domain.TransactionType;
+import com.paymesh.ledger.service.IdempotencyService;
+import com.paymesh.ledger.service.IdempotencyService.IdempotencyExecution;
 import com.paymesh.ledger.service.TransferService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -11,15 +15,16 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
-import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -28,39 +33,75 @@ import org.springframework.web.bind.annotation.RestController;
 public class TransferController {
 
 	private final TransferService transferService;
+	private final IdempotencyService idempotencyService;
 
-	public TransferController(TransferService transferService) {
+	public TransferController(TransferService transferService, IdempotencyService idempotencyService) {
 		this.transferService = transferService;
+		this.idempotencyService = idempotencyService;
 	}
 
 	@PostMapping("/funding")
-	public ResponseEntity<TransactionResponse> fund(@Valid @RequestBody FundingRequest request) {
-		JournalTransaction tx = transferService.fund(
-				request.fundingAccountId(),
-				request.destinationAccountId(),
-				request.currency(),
-				request.amountMinor(),
-				request.referenceId(),
-				request.description()
+	public ResponseEntity<String> fund(
+			@RequestHeader(value = IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, required = false) String rawIdempotencyKey,
+			@RequestHeader(value = IdempotencyHeaders.HEADER_CALLER_ID, required = false) String rawCallerId,
+			@Valid @RequestBody FundingRequest request
+	) {
+		String idempotencyKey = IdempotencyHeaders.validateRequiredKey(rawIdempotencyKey);
+		String callerId = IdempotencyHeaders.resolveCallerId(rawCallerId);
+		return idempotencyService.execute(
+				callerId,
+				IdempotencyOperation.FUND_ACCOUNT,
+				idempotencyKey,
+				"-",
+				request,
+				() -> {
+					JournalTransaction tx = transferService.fund(
+							request.fundingAccountId(),
+							request.destinationAccountId(),
+							request.currency(),
+							request.amountMinor(),
+							request.referenceId(),
+							request.description()
+					);
+					return new IdempotencyExecution<>(
+							HttpStatus.CREATED.value(),
+							"/api/v1/transactions/" + tx.id(),
+							TransactionResponse.from(tx)
+					);
+				}
 		);
-		return ResponseEntity
-				.created(URI.create("/api/v1/transactions/" + tx.id()))
-				.body(TransactionResponse.from(tx));
 	}
 
 	@PostMapping("/transfers")
-	public ResponseEntity<TransactionResponse> transfer(@Valid @RequestBody TransferRequest request) {
-		JournalTransaction tx = transferService.transfer(
-				request.sourceAccountId(),
-				request.destinationAccountId(),
-				request.currency(),
-				request.amountMinor(),
-				request.referenceId(),
-				request.description()
+	public ResponseEntity<String> transfer(
+			@RequestHeader(value = IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, required = false) String rawIdempotencyKey,
+			@RequestHeader(value = IdempotencyHeaders.HEADER_CALLER_ID, required = false) String rawCallerId,
+			@Valid @RequestBody TransferRequest request
+	) {
+		String idempotencyKey = IdempotencyHeaders.validateRequiredKey(rawIdempotencyKey);
+		String callerId = IdempotencyHeaders.resolveCallerId(rawCallerId);
+		return idempotencyService.execute(
+				callerId,
+				IdempotencyOperation.TRANSFER,
+				idempotencyKey,
+				"-",
+				request,
+				() -> {
+					JournalTransaction tx = transferService.transfer(
+							request.sourceAccountId(),
+							request.destinationAccountId(),
+							request.currency(),
+							request.amountMinor(),
+							request.referenceId(),
+							request.description()
+					);
+					return new IdempotencyExecution<>(
+							HttpStatus.CREATED.value(),
+							"/api/v1/transactions/" + tx.id(),
+							TransactionResponse.from(tx)
+					);
+				}
 		);
-		return ResponseEntity
-				.created(URI.create("/api/v1/transactions/" + tx.id()))
-				.body(TransactionResponse.from(tx));
 	}
 
 	@GetMapping("/transactions/{id}")
@@ -69,14 +110,29 @@ public class TransferController {
 	}
 
 	@PostMapping("/transactions/{id}/reversals")
-	public ResponseEntity<TransactionResponse> reverse(
+	public ResponseEntity<String> reverse(
 			@PathVariable UUID id,
+			@RequestHeader(value = IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, required = false) String rawIdempotencyKey,
+			@RequestHeader(value = IdempotencyHeaders.HEADER_CALLER_ID, required = false) String rawCallerId,
 			@Valid @RequestBody ReversalRequest request
 	) {
-		JournalTransaction tx = transferService.reverse(id, request.referenceId(), request.description());
-		return ResponseEntity
-				.created(URI.create("/api/v1/transactions/" + tx.id()))
-				.body(TransactionResponse.from(tx));
+		String idempotencyKey = IdempotencyHeaders.validateRequiredKey(rawIdempotencyKey);
+		String callerId = IdempotencyHeaders.resolveCallerId(rawCallerId);
+		return idempotencyService.execute(
+				callerId,
+				IdempotencyOperation.REVERSE_TRANSACTION,
+				idempotencyKey,
+				id.toString(),
+				request,
+				() -> {
+					JournalTransaction tx = transferService.reverse(id, request.referenceId(), request.description());
+					return new IdempotencyExecution<>(
+							HttpStatus.CREATED.value(),
+							"/api/v1/transactions/" + tx.id(),
+							TransactionResponse.from(tx)
+					);
+				}
+		);
 	}
 
 	public record FundingRequest(

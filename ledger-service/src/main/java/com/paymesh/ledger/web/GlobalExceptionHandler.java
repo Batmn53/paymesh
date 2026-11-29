@@ -1,6 +1,8 @@
 package com.paymesh.ledger.web;
 
 import com.paymesh.contracts.common.CorrelationIds;
+import com.paymesh.contracts.common.IdempotencyHeaders;
+import com.paymesh.ledger.domain.LedgerExceptions.IdempotencyPayloadMismatchException;
 import com.paymesh.ledger.domain.LedgerExceptions.LedgerBusinessRuleException;
 import com.paymesh.ledger.domain.LedgerExceptions.LedgerConflictException;
 import com.paymesh.ledger.domain.LedgerExceptions.LedgerNotFoundException;
@@ -35,9 +37,12 @@ public class GlobalExceptionHandler {
 		return problem(HttpStatus.CONFLICT, "Conflict", code, ex.getMessage());
 	}
 
-	@ExceptionHandler(LedgerBusinessRuleException.class)
-	ProblemDetail handleBusinessRule(LedgerBusinessRuleException ex) {
-		return problem(HttpStatus.UNPROCESSABLE_ENTITY, "Business Rule Violation", ex.errorCode(), ex.getMessage());
+	@ExceptionHandler({LedgerBusinessRuleException.class, IdempotencyPayloadMismatchException.class})
+	ProblemDetail handleBusinessRule(RuntimeException ex) {
+		String errorCode = ex instanceof IdempotencyPayloadMismatchException e
+				? e.errorCode()
+				: ((LedgerBusinessRuleException) ex).errorCode();
+		return problem(HttpStatus.UNPROCESSABLE_ENTITY, "Business Rule Violation", errorCode, ex.getMessage());
 	}
 
 	@ExceptionHandler(LedgerTransientException.class)
@@ -58,9 +63,12 @@ public class GlobalExceptionHandler {
 		return problem(HttpStatus.INTERNAL_SERVER_ERROR, "Transaction Error", "TRANSACTION_FAILURE", ex.getMessage());
 	}
 
-	@ExceptionHandler(LedgerValidationException.class)
-	ProblemDetail handleLedgerValidation(LedgerValidationException ex) {
-		return problem(HttpStatus.BAD_REQUEST, "Invalid Request", ex.errorCode(), ex.getMessage());
+	@ExceptionHandler({LedgerValidationException.class, IdempotencyHeaders.InvalidHeaderException.class})
+	ProblemDetail handleLedgerValidation(RuntimeException ex) {
+		String errorCode = ex instanceof IdempotencyHeaders.InvalidHeaderException e
+				? e.errorCode()
+				: ((LedgerValidationException) ex).errorCode();
+		return problem(HttpStatus.BAD_REQUEST, "Invalid Request", errorCode, ex.getMessage());
 	}
 
 	@ExceptionHandler({

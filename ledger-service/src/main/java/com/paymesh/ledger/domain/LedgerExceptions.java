@@ -60,4 +60,10 @@ public final class LedgerExceptions {
 			super(errorCode, message, cause);
 		}
 	}
+
+	public static final class IdempotencyPayloadMismatchException extends CodedLedgerException {
+		public IdempotencyPayloadMismatchException(String message) {
+			super("IDEMPOTENCY_PAYLOAD_MISMATCH", message);
+		}
+	}
 }

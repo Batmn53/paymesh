@@ -18,6 +18,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -65,6 +67,24 @@ public class LedgerTransactionExecutor {
 	}
 
 	public <T> T execute(String operation, Supplier<T> work) {
+		if (TransactionSynchronizationManager.isActualTransactionActive()) {
+			try {
+				return work.get();
+			} catch (RuntimeException ex) {
+				if (SQLSTATE_NUMERIC_OVERFLOW.equals(findSqlState(ex))) {
+					throw new LedgerBusinessRuleException(
+							"BALANCE_OVERFLOW",
+							"Monetary arithmetic overflow during " + operation,
+							ex
+					);
+				}
+				throw ex;
+			}
+		}
+		return executeWithStatus(operation, status -> work.get());
+	}
+
+	public <T> T executeWithStatus(String operation, TransactionCallback<T> work) {
 		for (int attempt = 1; attempt <= deadlockMaxAttempts; attempt++) {
 			try {
 				return transactionTemplate.execute(status -> {
@@ -76,7 +96,7 @@ public class LedgerTransactionExecutor {
 							.param("statementTimeout", statementTimeout)
 							.query(String.class)
 							.single();
-					return work.get();
+					return work.doInTransaction(status);
 				});
 			} catch (RuntimeException ex) {
 				if (isDeadlock(ex)) {
@@ -158,7 +178,7 @@ public class LedgerTransactionExecutor {
 		return sawConnAcquireFailure;
 	}
 
-	private static boolean isDeadlock(Throwable ex) {
+	public static boolean isDeadlock(Throwable ex) {
 		if (SQLSTATE_DEADLOCK.equals(findSqlState(ex))) {
 			return true;
 		}
@@ -172,7 +192,7 @@ public class LedgerTransactionExecutor {
 		return false;
 	}
 
-	private static boolean isLockTimeout(Throwable ex) {
+	public static boolean isLockTimeout(Throwable ex) {
 		return SQLSTATE_LOCK_TIMEOUT.equals(findSqlState(ex));
 	}
 

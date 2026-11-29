@@ -5,6 +5,15 @@ spring:
     url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${LEDGER_DB:ledger_db}
     username: ${LEDGER_APP_USER:ledger_app}
     password: ${LEDGER_APP_PASSWORD:paymesh_local_ledger_app}
+    hikari:
+      maximum-pool-size: ${LEDGER_DB_POOL_SIZE:10}
+      connection-timeout: ${LEDGER_DB_CONNECT_TIMEOUT_MS:2000}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      connect-timeout: ${LEDGER_REDIS_CONNECT_TIMEOUT:100ms}
+      timeout: ${LEDGER_REDIS_TIMEOUT:150ms}
   flyway:
     enabled: true
     user: ${LEDGER_MIGRATOR_USER:ledger_migrator}
@@ -21,6 +30,12 @@ ledger:
     deadlock-max-attempts: ${LEDGER_DEADLOCK_MAX_ATTEMPTS:3}
     deadlock-backoff-base-ms: ${LEDGER_DEADLOCK_BACKOFF_BASE_MS:20}
     deadlock-backoff-jitter-ms: ${LEDGER_DEADLOCK_BACKOFF_JITTER_MS:20}
+  idempotency:
+    postgres-ttl: ${LEDGER_IDEMPOTENCY_POSTGRES_TTL:24h}
+    redis-ttl: ${LEDGER_IDEMPOTENCY_REDIS_TTL:1h}
+    cleanup-enabled: ${LEDGER_IDEMPOTENCY_CLEANUP_ENABLED:true}
+    cleanup-interval-ms: ${LEDGER_IDEMPOTENCY_CLEANUP_INTERVAL_MS:900000}
+    cleanup-batch-size: ${LEDGER_IDEMPOTENCY_CLEANUP_BATCH_SIZE:1000}
 
 logging:
   structured:
@@ -37,6 +52,9 @@ management:
       probes:
         enabled: true
       show-details: when_authorized
+  health:
+    redis:
+      enabled: false
   tracing:
     export:
       otlp:

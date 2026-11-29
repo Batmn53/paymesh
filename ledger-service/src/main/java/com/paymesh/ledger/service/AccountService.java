@@ -29,7 +29,6 @@ public class AccountService {
 		this.txExecutor = txExecutor;
 	}
 
-	@Transactional
 	public Account createAccount(String externalId, String currency, AccountType accountType, Boolean allowOverdraft) {
 		if (externalId == null || externalId.isBlank()) {
 			throw new IllegalArgumentException("externalId must not be blank");
@@ -38,26 +37,28 @@ public class AccountService {
 		String normalizedCurrency = CurrencyCode.validate(currency);
 		boolean effectiveOverdraft = resolveOverdraftSetting(accountType, allowOverdraft);
 
-		UUID accountId = UUID.randomUUID();
-		try {
-			Account created = accountRepository.insert(
-					accountId,
-					normalizedExternalId,
-					normalizedCurrency,
-					accountType,
-					effectiveOverdraft
-			);
-			log.atInfo()
-					.setMessage("Created ledger account")
-					.addKeyValue("accountId", created.id().toString())
-					.addKeyValue("externalId", created.externalId())
-					.addKeyValue("accountType", created.accountType().name())
-					.addKeyValue("currency", created.currency())
-					.log();
-			return created;
-		} catch (DuplicateKeyException ex) {
-			throw new AccountConflictException("Account already exists for externalId=" + normalizedExternalId, ex);
-		}
+		return txExecutor.execute("account_create", () -> {
+			UUID accountId = UUID.randomUUID();
+			try {
+				Account created = accountRepository.insert(
+						accountId,
+						normalizedExternalId,
+						normalizedCurrency,
+						accountType,
+						effectiveOverdraft
+				);
+				log.atInfo()
+						.setMessage("Created ledger account")
+						.addKeyValue("accountId", created.id().toString())
+						.addKeyValue("externalId", created.externalId())
+						.addKeyValue("accountType", created.accountType().name())
+						.addKeyValue("currency", created.currency())
+						.log();
+				return created;
+			} catch (DuplicateKeyException ex) {
+				throw new AccountConflictException("Account already exists for externalId=" + normalizedExternalId, ex);
+			}
+		});
 	}
 
 	@Transactional(readOnly = true)
