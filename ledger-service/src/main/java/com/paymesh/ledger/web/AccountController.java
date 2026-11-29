@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -48,11 +49,26 @@ public class AccountController {
 		return ResponseEntity.ok(AccountResponse.from(accountService.getAccount(id)));
 	}
 
+	@PatchMapping("/{id}/status")
+	public ResponseEntity<AccountResponse> updateStatus(
+			@PathVariable UUID id,
+			@Valid @RequestBody UpdateAccountStatusRequest request
+	) {
+		Account updated = accountService.updateStatus(id, request.status(), request.expectedStatusVersion());
+		return ResponseEntity.ok(AccountResponse.from(updated));
+	}
+
 	public record CreateAccountRequest(
 			@NotBlank @Size(max = 128) String externalId,
 			@NotBlank @Pattern(regexp = "^[A-Z]{3}$", message = "currency must be 3 uppercase letters") String currency,
 			@NotNull AccountType accountType,
 			Boolean allowOverdraft
+	) {
+	}
+
+	public record UpdateAccountStatusRequest(
+			@NotNull AccountStatus status,
+			Long expectedStatusVersion
 	) {
 	}
 
@@ -65,6 +81,7 @@ public class AccountController {
 			boolean allowOverdraft,
 			long balanceMinor,
 			long version,
+			long statusVersion,
 			Instant createdAt,
 			Instant updatedAt
 	) {
@@ -78,10 +95,10 @@ public class AccountController {
 					account.allowOverdraft(),
 					account.balanceMinor(),
 					account.version(),
+					account.statusVersion(),
 					account.createdAt(),
 					account.updatedAt()
 			);
 		}
 	}
 }
-

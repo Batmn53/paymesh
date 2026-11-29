@@ -12,8 +12,8 @@ public record Account(
 		boolean allowOverdraft,
 		long balanceMinor,
 		long version,
+		long statusVersion,
 		Instant createdAt,
 		Instant updatedAt
 ) {
 }
-

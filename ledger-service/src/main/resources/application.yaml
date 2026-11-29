@@ -14,6 +14,14 @@ spring:
 server:
   port: ${LEDGER_HTTP_PORT:8081}
 
+ledger:
+  tx:
+    lock-timeout: ${LEDGER_LOCK_TIMEOUT:2s}
+    statement-timeout: ${LEDGER_STATEMENT_TIMEOUT:5s}
+    deadlock-max-attempts: ${LEDGER_DEADLOCK_MAX_ATTEMPTS:3}
+    deadlock-backoff-base-ms: ${LEDGER_DEADLOCK_BACKOFF_BASE_MS:20}
+    deadlock-backoff-jitter-ms: ${LEDGER_DEADLOCK_BACKOFF_JITTER_MS:20}
+
 logging:
   structured:
     format:
@@ -42,4 +50,3 @@ management:
       export:
         otlp:
           enabled: ${OTEL_LOGS_EXPORT_ENABLED:false}
-
