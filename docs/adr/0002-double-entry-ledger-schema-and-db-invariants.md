@@ -26,10 +26,12 @@ Specifically, we must close five subtle database loopholes:
   $$\text{balance\_minor} = \sum \text{CREDIT} - \sum \text{DEBIT}$$
 - Standard accounts enforce `allow_overdraft = FALSE` via `CHECK (allow_overdraft OR balance_minor >= 0)`.
 - `SYSTEM_FUNDING` accounts enforce `allow_overdraft = TRUE` (`CHECK`), acting as the contra-liability issuer so the global sum across all accounts in a currency is always `0`.
-- **Hot-lock rule & `REVERSAL` mirroring (`V2`):**
+- **Hot-lock rule & `REVERSAL` mirroring (`V2` + `V4`):**
   - `SYSTEM_FUNDING` may participate **only** in `tx_type = 'FUNDING'`, or in `tx_type = 'REVERSAL'` **only** when the entry mirrors an existing entry of `reversal_of_tx_id` (`account_id`, `currency`, `amount_minor`, opposite `direction`). Transfer and saga benchmarks pre-fund wallets beforehand and never touch `SYSTEM_FUNDING` during measured runs.
-  - `journal_transactions` enforces `chk_journal_tx_reversal_link_required` (`REVERSAL`/`RELEASE` require non-null `reversal_of_tx_id`; `FUNDING`/`TRANSFER`/`RESERVE`/`CAPTURE` require `NULL`). `RELEASE` may reverse only `RESERVE`, and `REVERSAL` may reverse only `FUNDING`, `TRANSFER`, or `CAPTURE`, never an uncommitted transaction in the same SQL transaction.
+  - `ESCROW` accounts may participate **only** in `tx_type IN ('RESERVE', 'CAPTURE', 'RELEASE')` (`V4`).
+  - `journal_transactions` enforces `chk_journal_tx_reversal_link_required` (`REVERSAL`/`RELEASE` require non-null `reversal_of_tx_id`; `FUNDING`/`TRANSFER`/`RESERVE`/`CAPTURE` require `NULL`). `RELEASE` may reverse only `RESERVE`, and `REVERSAL` may reverse only `FUNDING` or `TRANSFER` (`V4` rejects `REVERSAL` of `CAPTURE`; refunds are posted as new `TRANSFER`s), never an uncommitted transaction in the same SQL transaction.
   - At `COMMIT`, `verify_journal_transaction_balanced()` performs a `FULL OUTER JOIN` multiset comparison verifying that every `REVERSAL` or `RELEASE` transaction **exactly mirrors** all entries of its `reversal_of_tx_id` with flipped `DEBIT <-> CREDIT` directions and identical `(account_id, currency, amount_minor, count)`.
+  - Global invariant checks (`LedgerInvariantRepository.verifyInvariants`) verify both `accounts.balance_minor == SUM(CREDIT) - SUM(DEBIT)` and `ESCROW.balance_minor == SUM(RESERVED reservation amounts)`.
 
 ### 6. Forward-Only Migrations & Column / State-Machine Hardening (`V2`)
 - `V1__ledger_schema.sql` is kept immutable and hardened via `V2__harden_ledger_invariants_and_grants.sql` so existing Flyway-initialized databases upgrade cleanly without checksum mismatches.
