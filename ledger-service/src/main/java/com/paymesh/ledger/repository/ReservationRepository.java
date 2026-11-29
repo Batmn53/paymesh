@@ -29,9 +29,6 @@ public class ReservationRepository {
 		this.jdbcClient = jdbcClient;
 	}
 
-	public record LockedReservation(Reservation reservation, boolean expiredInDb) {
-	}
-
 	public Reservation insert(
 			UUID id,
 			String reservationKey,
@@ -82,19 +79,23 @@ public class ReservationRepository {
 				.optional();
 	}
 
-	public Optional<LockedReservation> lockByIdWithExpiryCheck(UUID id) {
-		return jdbcClient.sql("""
-				SELECT\s""" + RESERVATION_COLUMNS + ", (expires_at <= now()) AS expired_in_db\n" + """
+	public Optional<Reservation> lockById(UUID id) {
+		return jdbcClient.sql("SELECT " + RESERVATION_COLUMNS + " FROM ledger_reservations WHERE id = :id FOR UPDATE")
+				.param("id", id)
+				.query(ReservationRepository::mapRow)
+				.optional();
+	}
+
+	public boolean isExpiredAtClockTimestamp(UUID id) {
+		Boolean expired = jdbcClient.sql("""
+				SELECT (expires_at <= clock_timestamp())
 				FROM ledger_reservations
 				WHERE id = :id
-				FOR UPDATE
 				""")
 				.param("id", id)
-				.query((rs, rowNum) -> new LockedReservation(
-						mapRow(rs, rowNum),
-						rs.getBoolean("expired_in_db")
-				))
-				.optional();
+				.query(Boolean.class)
+				.single();
+		return Boolean.TRUE.equals(expired);
 	}
 
 	public Reservation markResolved(
@@ -126,7 +127,7 @@ public class ReservationRepository {
 	}
 
 	public Instant currentDbTime() {
-		return jdbcClient.sql("SELECT now()")
+		return jdbcClient.sql("SELECT clock_timestamp()")
 				.query((rs, rowNum) -> rs.getObject(1, OffsetDateTime.class).toInstant())
 				.single();
 	}

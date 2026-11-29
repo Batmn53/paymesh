@@ -146,11 +146,10 @@ public class TransferService {
 					));
 
 			if (original.txType() != TransactionType.FUNDING
-					&& original.txType() != TransactionType.TRANSFER
-					&& original.txType() != TransactionType.CAPTURE) {
+					&& original.txType() != TransactionType.TRANSFER) {
 				throw new LedgerBusinessRuleException(
 						"REVERSAL_NOT_ALLOWED",
-						"Transaction type " + original.txType() + " cannot be reversed via /reversals"
+						"Only FUNDING and TRANSFER transactions can be reversed; refund a CAPTURE via a new TRANSFER"
 				);
 			}
 

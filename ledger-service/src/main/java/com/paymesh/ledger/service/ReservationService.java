@@ -23,7 +23,6 @@ import com.paymesh.ledger.repository.JournalRepository;
 import com.paymesh.ledger.repository.JournalRepository.NewEntry;
 import com.paymesh.ledger.repository.LedgerTransactionExecutor;
 import com.paymesh.ledger.repository.ReservationRepository;
-import com.paymesh.ledger.repository.ReservationRepository.LockedReservation;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -179,28 +178,27 @@ public class ReservationService {
 				: referenceId.trim();
 
 		return txExecutor.execute("capture", () -> {
-			LockedReservation locked = reservationRepository.lockByIdWithExpiryCheck(reservationId)
+			Reservation reservation = reservationRepository.lockById(reservationId)
 					.orElseThrow(() -> new LedgerNotFoundException(
 							"RESERVATION_NOT_FOUND",
 							"Reservation not found: " + reservationId
 					));
-			Reservation reservation = locked.reservation();
 			if (reservation.status() != ReservationStatus.RESERVED) {
 				throw new LedgerConflictException(
 						"RESERVATION_STATE_CONFLICT",
 						"Reservation " + reservationId + " is already " + reservation.status()
 				);
 			}
-			if (locked.expiredInDb()) {
+
+			Map<UUID, Account> accounts = accountLockSupport.lockAll(
+					List.of(reservation.escrowAccountId(), reservation.destinationAccountId())
+			);
+			if (reservationRepository.isExpiredAtClockTimestamp(reservation.id())) {
 				throw new LedgerBusinessRuleException(
 						"RESERVATION_EXPIRED",
 						"Reservation " + reservationId + " expired at " + reservation.expiresAt()
 				);
 			}
-
-			Map<UUID, Account> accounts = accountLockSupport.lockAll(
-					List.of(reservation.escrowAccountId(), reservation.destinationAccountId())
-			);
 			Account escrow = accounts.get(reservation.escrowAccountId());
 			Account dest = accounts.get(reservation.destinationAccountId());
 
@@ -251,12 +249,11 @@ public class ReservationService {
 				: referenceId.trim();
 
 		return txExecutor.execute("release", () -> {
-			LockedReservation locked = reservationRepository.lockByIdWithExpiryCheck(reservationId)
+			Reservation reservation = reservationRepository.lockById(reservationId)
 					.orElseThrow(() -> new LedgerNotFoundException(
 							"RESERVATION_NOT_FOUND",
 							"Reservation not found: " + reservationId
 					));
-			Reservation reservation = locked.reservation();
 			if (reservation.status() != ReservationStatus.RESERVED) {
 				throw new LedgerConflictException(
 						"RESERVATION_STATE_CONFLICT",
