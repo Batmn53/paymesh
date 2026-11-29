@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.paymesh.contracts.common.IdempotencyHeaders;
 import com.paymesh.ledger.domain.Account;
 import com.paymesh.ledger.domain.AccountStatus;
 import com.paymesh.ledger.domain.AccountType;
@@ -58,6 +59,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// 1. Fund alice 10_000
 		mockMvc.perform(post("/api/v1/funding")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-fund-1-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{
@@ -74,6 +76,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// 2. Transfer alice -> bob 4_000
 		String xferBody = mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-xfer-1-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{
@@ -99,6 +102,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// 3. Same source/dest (400), non-positive amount (400), currency mismatch (422), insufficient funds (422)
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-bad-same-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"bad-same"}
@@ -107,6 +111,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(jsonPath("$.errorCode", is("SAME_ACCOUNT_TRANSFER")));
 
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-bad-zero-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":0,"referenceId":"bad-zero"}
@@ -114,6 +119,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(status().isBadRequest());
 
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-bad-ccy-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"bad-ccy"}
@@ -122,6 +128,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(jsonPath("$.errorCode", is("CURRENCY_MISMATCH")));
 
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-bad-nsf-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":6001,"referenceId":"bad-nsf"}
@@ -131,6 +138,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// 4. SYSTEM_FUNDING rejected on /transfers, CLOSED rejected on /transfers
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-bad-sys-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"bad-sys"}
@@ -139,6 +147,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(jsonPath("$.errorCode", is("INVALID_ACCOUNT_TYPE")));
 
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-bad-closed-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"bad-closed"}
@@ -150,6 +159,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		transferService.transfer(bob.id(), carol.id(), "USD", 3_500L, "bob-spends", null);
 
 		mockMvc.perform(post("/api/v1/transactions/{id}/reversals", xferId)
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-rev-fail-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"referenceId":"rev-fail-spent"}
@@ -179,6 +189,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// Reversal crediting FROZEN alice succeeds; second reversal fails 409 ALREADY_REVERSED
 		String revBody = mockMvc.perform(post("/api/v1/transactions/{id}/reversals", xferId)
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-rev-ok-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"referenceId":"rev-ok-frozen-credit"}
@@ -192,6 +203,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		UUID revTxId = UUID.fromString(revBody.replaceAll(".*\"transactionId\":\"([^\"]+)\".*", "$1"));
 
 		mockMvc.perform(post("/api/v1/transactions/{id}/reversals", xferId)
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-rev-dup-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"referenceId":"rev-dup"}
@@ -205,6 +217,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		accountService.updateStatus(bob.id(), AccountStatus.FROZEN, 0L);
 
 		mockMvc.perform(post("/api/v1/transactions/{id}/reversals", fundTx.id())
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-rev-frz-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"referenceId":"rev-debit-frozen"}
@@ -240,12 +253,14 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		Thread.sleep(350);
 
 		mockMvc.perform(post("/api/v1/reservations/{id}/capture", shortLived.id())
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-cap-exp-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"referenceId\":\"cap-after-exp\"}"))
 				.andExpect(status().isUnprocessableEntity())
 				.andExpect(jsonPath("$.errorCode", is("RESERVATION_EXPIRED")));
 
 		mockMvc.perform(post("/api/v1/reservations/{id}/release", shortLived.id())
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-rel-exp-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"referenceId\":\"rel-after-exp\"}"))
 				.andExpect(status().isOk())
@@ -253,6 +268,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// 2. Reserve 2_000 and CAPTURE via HTTP -> reversing CAPTURE is rejected (422), refund is a new TRANSFER
 		String resBody = mockMvc.perform(post("/api/v1/reservations")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-res-cap-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{
@@ -275,7 +291,8 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		UUID capResId = UUID.fromString(resBody.replaceAll(".*\"id\":\"([^\"]+)\".*", "$1"));
 
-		String capBody = mockMvc.perform(post("/api/v1/reservations/{id}/capture", capResId))
+		String capBody = mockMvc.perform(post("/api/v1/reservations/{id}/capture", capResId)
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-cap-ok-" + UUID.randomUUID()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status", is("CAPTURED")))
 				.andReturn()
@@ -285,6 +302,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		UUID captureTxId = UUID.fromString(capBody.replaceAll(".*\"resolutionTxId\":\"([^\"]+)\".*", "$1"));
 
 		mockMvc.perform(post("/api/v1/transactions/{id}/reversals", captureTxId)
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-rev-cap-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"referenceId\":\"rev-capture\"}"))
 				.andExpect(status().isUnprocessableEntity())
@@ -292,6 +310,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// Refund a captured payment via a new merchant -> customer TRANSFER
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-refund-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{
@@ -316,6 +335,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		transferService.fund(maxFunding.id(), maxWallet.id(), "USD", Long.MAX_VALUE - 10L, "near-max", null);
 
 		mockMvc.perform(post("/api/v1/funding")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-overflow-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{
@@ -351,6 +371,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		// Duplicate reservationKey -> 409 RESERVATION_KEY_CONFLICT
 		mockMvc.perform(post("/api/v1/reservations")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-res-dupkey-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{
@@ -370,12 +391,14 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 
 		accountService.updateStatus(merchant.id(), AccountStatus.FROZEN, 0L);
 
-		mockMvc.perform(post("/api/v1/reservations/{id}/capture", r1.id()))
+		mockMvc.perform(post("/api/v1/reservations/{id}/capture", r1.id())
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-cap-frz-" + UUID.randomUUID()))
 				.andExpect(status().isUnprocessableEntity())
 				.andExpect(jsonPath("$.errorCode", is("ACCOUNT_INACTIVE")));
 
 		// Transfer & Reserve into FROZEN destination fail 422 ACCOUNT_INACTIVE
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-xfer-frz-dst-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"t-frz-dst"}
@@ -384,6 +407,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(jsonPath("$.errorCode", is("ACCOUNT_INACTIVE")));
 
 		mockMvc.perform(post("/api/v1/reservations")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-res-frz-dst-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{
@@ -405,6 +429,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		accountService.updateStatus(source.id(), AccountStatus.FROZEN, 0L);
 
 		mockMvc.perform(post("/api/v1/transfers")
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-xfer-frz-src-" + UUID.randomUUID())
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"t-frz-src"}
@@ -412,7 +437,8 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(status().isUnprocessableEntity())
 				.andExpect(jsonPath("$.errorCode", is("ACCOUNT_INACTIVE")));
 
-		mockMvc.perform(post("/api/v1/reservations/{id}/release", r1.id()))
+		mockMvc.perform(post("/api/v1/reservations/{id}/release", r1.id())
+						.header(IdempotencyHeaders.HEADER_IDEMPOTENCY_KEY, "api-rel-frz-src-" + UUID.randomUUID()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status", is("RELEASED")));
 
