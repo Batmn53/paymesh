@@ -31,9 +31,12 @@ We model Saga reservations directly as double-entry journal moves through `ESCRO
    - Transition `RESERVED -> RELEASED`.
    - Post a balanced compensating journal transaction with `reversal_of_tx_id = reserve_tx_id` (`UNIQUE`, guaranteeing at most one release per reservation): `DEBIT escrow_account_id`, `CREDIT source_account_id`, and record `resolution_tx_id`.
 
-4. **Database State-Transition Constraints:**
+4. **Database State-Transition, Expiry & Journal Binding Constraints (`V1`–`V3`):**
    - `ledger_reservations` enforces `CHECK`: `RESERVED` must have `resolution_tx_id IS NULL`; `CAPTURED` and `RELEASED` must have a non-null `resolution_tx_id <> reserve_tx_id`.
    - `reserve_tx_id` and `resolution_tx_id` are both `UNIQUE` and linked via composite `(tx_id, currency)` foreign keys to `journal_transactions`.
+   - **`V3` exact journal-to-reservation binding:** `BEFORE INSERT` / `BEFORE UPDATE` triggers and a `DEFERRABLE INITIALLY DEFERRED` constraint trigger (`verify_reservation_journal_binding()`) verify that `reserve_tx_id` and `resolution_tx_id` are created in the same SQL transaction (`created_xid = pg_current_xact_id()`) and move **exact** `amount_minor` across **exact** `(source, escrow, destination)` accounts in 2 entries. `verify_journal_transaction_balanced()` also rejects any orphan `RESERVE`, `CAPTURE`, or `RELEASE` transaction not bound to a reservation row.
+   - **Expiry semantics (`V3`):** `CAPTURE` is rejected using PostgreSQL DB time whenever `expires_at <= now()` (`ERRCODE 23514` / HTTP `422 RESERVATION_EXPIRED`). `RELEASE` remains allowed after expiry so expired holds can always return funds to the source account. No automatic expiry sweeper runs in Phase 2.
+   - **Reversal of a `CAPTURE`:** Reversing a settled `CAPTURE` transaction creates a normal compensating `REVERSAL` journal transaction between destination and escrow (or via `TransferService.reverse`) while leaving `ledger_reservations.status = 'CAPTURED'` as an immutable record that the hold was captured and later reversed.
 
 5. **Sharded Escrow Accounts to Avoid Hot-Row Contention:**
    - A single global `ESCROW` account per currency would become a hot row lock across concurrent sagas. Instead, Phase 5 will provision sharded escrow accounts (`SYSTEM_ESCROW_<CCY>_00..15`) selected deterministically by hashing `source_account_id` so concurrent reservations spread across shards.
