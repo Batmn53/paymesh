@@ -13,6 +13,7 @@ import com.paymesh.ledger.domain.LedgerExceptions.LedgerTransientException;
 import com.paymesh.ledger.domain.Reservation;
 import com.paymesh.ledger.domain.ReservationStatus;
 import com.paymesh.ledger.repository.LedgerInvariantRepository;
+import com.paymesh.ledger.repository.ReservationRepository;
 import com.paymesh.ledger.service.AccountService;
 import com.paymesh.ledger.service.ReservationService;
 import com.paymesh.ledger.service.TransferService;
@@ -49,6 +50,9 @@ class TransferAndReservationConcurrencyIntegrationTest extends AbstractLedgerInt
 
 	@Autowired
 	private LedgerInvariantRepository invariantRepository;
+
+	@Autowired
+	private ReservationRepository reservationRepository;
 
 	@RepeatedTest(5)
 	void handlesOppositeDirectionConcurrentTransfersWithoutDeadlockOrDrift() throws Exception {
@@ -335,6 +339,78 @@ class TransferAndReservationConcurrencyIntegrationTest extends AbstractLedgerInt
 
 		assertEquals(2_000L, accountService.getAccount(source.id()).balanceMinor());
 		assertEquals(0L, accountService.getAccount(dest.id()).balanceMinor());
-		assertTrue(invariantRepository.verifyInvariants().balanced());
+		var report = invariantRepository.verifyInvariants();
+		assertEquals(0L, report.mismatchedEscrowBalances());
+		assertTrue(report.balanced());
+	}
+
+	@Test
+	void captureWaitingOnAccountLockPastExpiryIsRejectedUsingClockTimestamp() throws Exception {
+		Account funding = accountService.createAccount("clk-fund-" + UUID.randomUUID(), "USD", AccountType.SYSTEM_FUNDING, true);
+		Account source = accountService.createAccount("clk-src-" + UUID.randomUUID(), "USD", AccountType.WALLET, false);
+		Account escrow = accountService.createAccount("clk-esc-" + UUID.randomUUID(), "USD", AccountType.ESCROW, false);
+		Account dest = accountService.createAccount("clk-dst-" + UUID.randomUUID(), "USD", AccountType.MERCHANT, false);
+
+		transferService.fund(funding.id(), source.id(), "USD", 5_000L, "init-clk", null);
+		Instant expiresAt = reservationRepository.currentDbTime().plusMillis(350);
+		Reservation res = reservationService.reserve(
+				"clk-key-" + UUID.randomUUID(),
+				"saga-clk",
+				source.id(),
+				escrow.id(),
+				dest.id(),
+				"USD",
+				1_000L,
+				expiresAt
+		);
+
+		CountDownLatch destLocked = new CountDownLatch(1);
+		CountDownLatch releaseDestLock = new CountDownLatch(1);
+
+		try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+			Future<Void> lockHolder = pool.submit(() -> {
+				try (Connection conn = openAppConnection()) {
+					conn.setAutoCommit(false);
+					try (PreparedStatement ps = conn.prepareStatement("SELECT id FROM accounts WHERE id = ? FOR UPDATE")) {
+						ps.setObject(1, dest.id());
+						try (ResultSet rs = ps.executeQuery()) {
+							assertTrue(rs.next());
+						}
+					}
+					destLocked.countDown();
+					assertTrue(releaseDestLock.await(10, TimeUnit.SECONDS));
+					conn.rollback();
+				}
+				return null;
+			});
+
+			assertTrue(destLocked.await(10, TimeUnit.SECONDS));
+
+			// Capture transaction begins BEFORE expiresAt and blocks on dest's row lock until after expiresAt.
+			Future<LedgerBusinessRuleException> captureFuture = pool.submit(() ->
+					assertThrows(LedgerBusinessRuleException.class, () ->
+							reservationService.capture(res.id(), "cap-wait-past-expiry")));
+
+			Thread.sleep(550);
+			releaseDestLock.countDown();
+
+			LedgerBusinessRuleException ex = captureFuture.get(15, TimeUnit.SECONDS);
+			lockHolder.get(15, TimeUnit.SECONDS);
+			assertEquals("RESERVATION_EXPIRED", ex.errorCode());
+		}
+
+		assertEquals(ReservationStatus.RESERVED, reservationService.getReservation(res.id()).status());
+		assertEquals(1_000L, accountService.getAccount(escrow.id()).balanceMinor());
+		assertEquals(0L, accountService.getAccount(dest.id()).balanceMinor());
+
+		// After expired capture fails, RELEASE is still allowed
+		Reservation released = reservationService.release(res.id(), "rel-after-wait-expiry");
+		assertEquals(ReservationStatus.RELEASED, released.status());
+		assertEquals(5_000L, accountService.getAccount(source.id()).balanceMinor());
+		assertEquals(0L, accountService.getAccount(escrow.id()).balanceMinor());
+
+		var report = invariantRepository.verifyInvariants();
+		assertEquals(0L, report.mismatchedEscrowBalances());
+		assertTrue(report.balanced());
 	}
 }

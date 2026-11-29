@@ -251,7 +251,7 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status", is("RELEASED")));
 
-		// 2. Reserve 2_000 and CAPTURE via HTTP -> then reverse the CAPTURE tx (reservation stays CAPTURED!)
+		// 2. Reserve 2_000 and CAPTURE via HTTP -> reversing CAPTURE is rejected (422), refund is a new TRANSFER
 		String resBody = mockMvc.perform(post("/api/v1/reservations")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
@@ -287,12 +287,27 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 		mockMvc.perform(post("/api/v1/transactions/{id}/reversals", captureTxId)
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"referenceId\":\"rev-capture\"}"))
+				.andExpect(status().isUnprocessableEntity())
+				.andExpect(jsonPath("$.errorCode", is("REVERSAL_NOT_ALLOWED")));
+
+		// Refund a captured payment via a new merchant -> customer TRANSFER
+		mockMvc.perform(post("/api/v1/transfers")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{
+								  "sourceAccountId": "%s",
+								  "destinationAccountId": "%s",
+								  "currency": "USD",
+								  "amountMinor": 2000,
+								  "referenceId": "refund-after-capture"
+								}
+								""".formatted(merchant.id(), source.id())))
 				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.txType", is("REVERSAL")));
+				.andExpect(jsonPath("$.txType", is("TRANSFER")));
 
 		assertEquals(ReservationStatus.CAPTURED, reservationService.getReservation(capResId).status());
-		assertEquals(3_000L, accountService.getAccount(source.id()).balanceMinor());
-		assertEquals(2_000L, accountService.getAccount(escrow.id()).balanceMinor());
+		assertEquals(5_000L, accountService.getAccount(source.id()).balanceMinor());
+		assertEquals(0L, accountService.getAccount(escrow.id()).balanceMinor());
 		assertEquals(0L, accountService.getAccount(merchant.id()).balanceMinor());
 
 		// 3. BIGINT overflow protection
@@ -314,6 +329,97 @@ class TransferAndReservationApiIntegrationTest extends AbstractLedgerIntegration
 				.andExpect(status().isUnprocessableEntity())
 				.andExpect(jsonPath("$.errorCode", is("BALANCE_OVERFLOW")));
 
-		assertTrue(invariantRepository.verifyInvariants().balanced());
+		var report = invariantRepository.verifyInvariants();
+		assertEquals(0L, report.mismatchedEscrowBalances());
+		assertTrue(report.balanced());
+	}
+
+	@Test
+	void enforcesFrozenAndClosedAccountRulesAcrossTransferReserveCaptureAndReleaseEndpoints() throws Exception {
+		Account funding = accountService.createAccount("frz-api-fund-" + UUID.randomUUID(), "USD", AccountType.SYSTEM_FUNDING, true);
+		Account source = accountService.createAccount("frz-api-src-" + UUID.randomUUID(), "USD", AccountType.WALLET, false);
+		Account escrow = accountService.createAccount("frz-api-esc-" + UUID.randomUUID(), "USD", AccountType.ESCROW, false);
+		Account merchant = accountService.createAccount("frz-api-dst-" + UUID.randomUUID(), "USD", AccountType.MERCHANT, false);
+
+		transferService.fund(funding.id(), source.id(), "USD", 10_000L, "init-frz-api", null);
+
+		// Create reservation R1 (source -> merchant), then freeze merchant -> CAPTURE fails 422 ACCOUNT_INACTIVE
+		String resKey = "frz-key-" + UUID.randomUUID();
+		Reservation r1 = reservationService.reserve(
+				resKey, "saga-frz", source.id(), escrow.id(), merchant.id(), "USD", 2_000L, Instant.now().plusSeconds(300)
+		);
+
+		// Duplicate reservationKey -> 409 RESERVATION_KEY_CONFLICT
+		mockMvc.perform(post("/api/v1/reservations")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{
+								  "reservationKey": "%s",
+								  "sagaId": "saga-dup",
+								  "sourceAccountId": "%s",
+								  "escrowAccountId": "%s",
+								  "destinationAccountId": "%s",
+								  "currency": "USD",
+								  "amountMinor": 1000,
+								  "expiresAt": "%s"
+								}
+								""".formatted(resKey, source.id(), escrow.id(), merchant.id(),
+								Instant.now().plusSeconds(300).toString())))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.errorCode", is("RESERVATION_KEY_CONFLICT")));
+
+		accountService.updateStatus(merchant.id(), AccountStatus.FROZEN, 0L);
+
+		mockMvc.perform(post("/api/v1/reservations/{id}/capture", r1.id()))
+				.andExpect(status().isUnprocessableEntity())
+				.andExpect(jsonPath("$.errorCode", is("ACCOUNT_INACTIVE")));
+
+		// Transfer & Reserve into FROZEN destination fail 422 ACCOUNT_INACTIVE
+		mockMvc.perform(post("/api/v1/transfers")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"t-frz-dst"}
+								""".formatted(source.id(), merchant.id())))
+				.andExpect(status().isUnprocessableEntity())
+				.andExpect(jsonPath("$.errorCode", is("ACCOUNT_INACTIVE")));
+
+		mockMvc.perform(post("/api/v1/reservations")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{
+								  "reservationKey": "res-frz-dst-%s",
+								  "sagaId": "saga-frz-dst",
+								  "sourceAccountId": "%s",
+								  "escrowAccountId": "%s",
+								  "destinationAccountId": "%s",
+								  "currency": "USD",
+								  "amountMinor": 500,
+								  "expiresAt": "%s"
+								}
+								""".formatted(UUID.randomUUID(), source.id(), escrow.id(), merchant.id(),
+								Instant.now().plusSeconds(300).toString())))
+				.andExpect(status().isUnprocessableEntity())
+				.andExpect(jsonPath("$.errorCode", is("ACCOUNT_INACTIVE")));
+
+		// Freeze source -> Transfer & Reserve from FROZEN source fail 422, but RELEASE of R1 succeeds!
+		accountService.updateStatus(source.id(), AccountStatus.FROZEN, 0L);
+
+		mockMvc.perform(post("/api/v1/transfers")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"sourceAccountId":"%s","destinationAccountId":"%s","currency":"USD","amountMinor":100,"referenceId":"t-frz-src"}
+								""".formatted(source.id(), merchant.id())))
+				.andExpect(status().isUnprocessableEntity())
+				.andExpect(jsonPath("$.errorCode", is("ACCOUNT_INACTIVE")));
+
+		mockMvc.perform(post("/api/v1/reservations/{id}/release", r1.id()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status", is("RELEASED")));
+
+		assertEquals(10_000L, accountService.getAccount(source.id()).balanceMinor());
+		assertEquals(0L, accountService.getAccount(escrow.id()).balanceMinor());
+		var report = invariantRepository.verifyInvariants();
+		assertEquals(0L, report.mismatchedEscrowBalances());
+		assertTrue(report.balanced());
 	}
 }

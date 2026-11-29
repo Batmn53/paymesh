@@ -190,6 +190,184 @@ class ReservationSchemaBindingV3IntegrationTest extends AbstractLedgerIntegratio
 		assertTrue(invariantRepository.verifyInvariants().balanced());
 	}
 
+	@Test
+	void blocksOrphanCaptureAndOrphanReleaseAndWrongReserveLegs() throws SQLException {
+		Account funding = accountService.createAccount("or-fund-" + UUID.randomUUID(), "USD", AccountType.SYSTEM_FUNDING, true);
+		Account source = accountService.createAccount("or-src-" + UUID.randomUUID(), "USD", AccountType.WALLET, false);
+		Account escrow = accountService.createAccount("or-esc-" + UUID.randomUUID(), "USD", AccountType.ESCROW, false);
+		Account dest = accountService.createAccount("or-dst-" + UUID.randomUUID(), "USD", AccountType.MERCHANT, false);
+
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID fundTx = UUID.randomUUID();
+			insertTx(conn, fundTx, "USD", "FUNDING", "or-fund", null);
+			insertEntry(conn, fundTx, funding.id(), "USD", "DEBIT", 5_000L);
+			insertEntry(conn, fundTx, source.id(), "USD", "CREDIT", 5_000L);
+			adjustBalance(conn, funding.id(), -5_000L);
+			adjustBalance(conn, source.id(), 5_000L);
+			conn.commit();
+		}
+
+		// 1. Orphan CAPTURE tx without updating any reservation -> fails at COMMIT
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID orphanCapTx = UUID.randomUUID();
+			insertTx(conn, orphanCapTx, "USD", "CAPTURE", "orphan-cap", null);
+			insertEntry(conn, orphanCapTx, escrow.id(), "USD", "DEBIT", 100L);
+			insertEntry(conn, orphanCapTx, dest.id(), "USD", "CREDIT", 100L);
+			SQLException ex = assertThrows(SQLException.class, conn::commit);
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		// 2. Orphan RELEASE tx without updating any reservation -> fails at COMMIT
+		UUID validResId = UUID.randomUUID();
+		UUID validReserveTx = UUID.randomUUID();
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			insertTx(conn, validReserveTx, "USD", "RESERVE", "valid-res", null);
+			insertEntry(conn, validReserveTx, source.id(), "USD", "DEBIT", 1_000L);
+			insertEntry(conn, validReserveTx, escrow.id(), "USD", "CREDIT", 1_000L);
+			adjustBalance(conn, source.id(), -1_000L);
+			adjustBalance(conn, escrow.id(), 1_000L);
+			insertReservationRow(conn, validResId, source.id(), escrow.id(), dest.id(), 1_000L, validReserveTx,
+					Instant.now().plusSeconds(300));
+			conn.commit();
+		}
+
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID orphanRelTx = UUID.randomUUID();
+			insertTx(conn, orphanRelTx, "USD", "RELEASE", "orphan-rel", validReserveTx);
+			insertEntry(conn, orphanRelTx, escrow.id(), "USD", "DEBIT", 1_000L);
+			insertEntry(conn, orphanRelTx, source.id(), "USD", "CREDIT", 1_000L);
+			SQLException ex = assertThrows(SQLException.class, conn::commit);
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		// 3. RESERVE tx moving wrong amount (900 vs reservation amount 1_000) -> fails at COMMIT
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID wrongResTx = UUID.randomUUID();
+			insertTx(conn, wrongResTx, "USD", "RESERVE", "wrong-res-amt", null);
+			insertEntry(conn, wrongResTx, source.id(), "USD", "DEBIT", 900L);
+			insertEntry(conn, wrongResTx, escrow.id(), "USD", "CREDIT", 900L);
+			adjustBalance(conn, source.id(), -900L);
+			adjustBalance(conn, escrow.id(), 900L);
+			insertReservationRow(conn, UUID.randomUUID(), source.id(), escrow.id(), dest.id(), 1_000L, wrongResTx,
+					Instant.now().plusSeconds(300));
+			SQLException ex = assertThrows(SQLException.class, conn::commit);
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		var report = invariantRepository.verifyInvariants();
+		assertEquals(0L, report.mismatchedEscrowBalances());
+		assertTrue(report.balanced());
+	}
+
+	@Test
+	void blocksCaptureReversalAndEscrowMisuseAndFrozenClosedViolationsInDb() throws SQLException {
+		Account funding = accountService.createAccount("v4-fund-" + UUID.randomUUID(), "USD", AccountType.SYSTEM_FUNDING, true);
+		Account source = accountService.createAccount("v4-src-" + UUID.randomUUID(), "USD", AccountType.WALLET, false);
+		Account escrow = accountService.createAccount("v4-esc-" + UUID.randomUUID(), "USD", AccountType.ESCROW, false);
+		Account dest = accountService.createAccount("v4-dst-" + UUID.randomUUID(), "USD", AccountType.MERCHANT, false);
+		Account closedAcc = accountService.createAccount("v4-cls-" + UUID.randomUUID(), "USD", AccountType.WALLET, false);
+		accountService.updateStatus(closedAcc.id(), AccountStatus.CLOSED, 0L);
+
+		UUID fundTx = UUID.randomUUID();
+		UUID resId = UUID.randomUUID();
+		UUID resTx = UUID.randomUUID();
+		UUID capTx = UUID.randomUUID();
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			insertTx(conn, fundTx, "USD", "FUNDING", "v4-fund", null);
+			insertEntry(conn, fundTx, funding.id(), "USD", "DEBIT", 5_000L);
+			insertEntry(conn, fundTx, source.id(), "USD", "CREDIT", 5_000L);
+			adjustBalance(conn, funding.id(), -5_000L);
+			adjustBalance(conn, source.id(), 5_000L);
+			conn.commit();
+
+			conn.setAutoCommit(false);
+			insertTx(conn, resTx, "USD", "RESERVE", "v4-res", null);
+			insertEntry(conn, resTx, source.id(), "USD", "DEBIT", 2_000L);
+			insertEntry(conn, resTx, escrow.id(), "USD", "CREDIT", 2_000L);
+			adjustBalance(conn, source.id(), -2_000L);
+			adjustBalance(conn, escrow.id(), 2_000L);
+			insertReservationRow(conn, resId, source.id(), escrow.id(), dest.id(), 2_000L, resTx,
+					Instant.now().plusSeconds(300));
+			conn.commit();
+
+			conn.setAutoCommit(false);
+			insertTx(conn, capTx, "USD", "CAPTURE", "v4-cap", null);
+			insertEntry(conn, capTx, escrow.id(), "USD", "DEBIT", 2_000L);
+			insertEntry(conn, capTx, dest.id(), "USD", "CREDIT", 2_000L);
+			adjustBalance(conn, escrow.id(), -2_000L);
+			adjustBalance(conn, dest.id(), 2_000L);
+			markReservation(conn, resId, "CAPTURED", capTx);
+			conn.commit();
+		}
+
+		// 1. Direct SQL REVERSAL of CAPTURE fails BEFORE INSERT (23514)
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			SQLException ex = assertThrows(SQLException.class, () ->
+					insertTx(conn, UUID.randomUUID(), "USD", "REVERSAL", "v4-rev-cap", capTx));
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		// 2. Direct SQL TRANSFER touching ESCROW fails BEFORE INSERT (23514)
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID badXfer = UUID.randomUUID();
+			insertTx(conn, badXfer, "USD", "TRANSFER", "v4-esc-xfer", null);
+			SQLException ex = assertThrows(SQLException.class, () ->
+					insertEntry(conn, badXfer, escrow.id(), "USD", "CREDIT", 100L));
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		// 3. Freeze source -> REVERSAL debiting FROZEN source fails, TRANSFER crediting FROZEN source fails
+		accountService.updateStatus(source.id(), AccountStatus.FROZEN, 0L);
+
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID revFund = UUID.randomUUID();
+			insertTx(conn, revFund, "USD", "REVERSAL", "v4-rev-frz-debit", fundTx);
+			SQLException ex = assertThrows(SQLException.class, () ->
+					insertEntry(conn, revFund, source.id(), "USD", "DEBIT", 5_000L));
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID xferFrz = UUID.randomUUID();
+			insertTx(conn, xferFrz, "USD", "TRANSFER", "v4-xfer-frz-credit", null);
+			SQLException ex = assertThrows(SQLException.class, () ->
+					insertEntry(conn, xferFrz, source.id(), "USD", "CREDIT", 100L));
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		// 4. CLOSED account rejected even for REVERSAL credit
+		try (Connection conn = openAppConnection()) {
+			conn.setAutoCommit(false);
+			UUID xferCls = UUID.randomUUID();
+			insertTx(conn, xferCls, "USD", "REVERSAL", "v4-cls-credit", fundTx);
+			SQLException ex = assertThrows(SQLException.class, () ->
+					insertEntry(conn, xferCls, closedAcc.id(), "USD", "CREDIT", 100L));
+			assertEquals("23514", ex.getSQLState());
+			conn.rollback();
+		}
+
+		var report = invariantRepository.verifyInvariants();
+		assertEquals(0L, report.mismatchedEscrowBalances());
+		assertTrue(report.balanced());
+	}
+
 	private static void insertReservationRow(
 			Connection conn,
 			UUID reservationId,
