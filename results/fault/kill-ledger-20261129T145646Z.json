@@ -1,0 +1,30 @@
+{
+  "timestampUtc": "20261129T145646Z",
+  "gitCommit": "b9bda94",
+  "hostOs": "MINGW64_NT-10.0-19045 3.5.7-463ebcdc.x86_64 x86_64",
+  "dockerVersion": "Docker version 29.8.2, build 7fc2dff",
+  "postgresPort": "55432",
+  "holdLockSec": "1.8",
+  "killSideObserved": "PRE_COMMIT",
+  "idempotencyKey": "fault-xfer-key-1795964206-1057",
+  "referenceId": "fault-xfer-ref-1795964206-1057",
+  "initialCurlExitCode": 52,
+  "initialHttpCode": "000",
+  "afterKill": {
+    "transactionCount": 0,
+    "idempotencyRecordCount": 0,
+    "sourceBalanceMinor": 10000,
+    "destBalanceMinor": 0
+  },
+  "afterRestartRetry": {
+    "httpStatus": 201,
+    "idempotencyReplayed": "false",
+    "transactionId": "da275356-eb38-4ff6-a88a-afea61d983b4",
+    "transactionCount": 1,
+    "entryCount": 2,
+    "idempotencyRecordCount": 1,
+    "sourceBalanceMinor": 7500,
+    "destBalanceMinor": 2500,
+    "balanced": true
+  }
+}

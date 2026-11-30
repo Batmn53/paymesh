@@ -33,3 +33,6 @@ out/
 
 ### VS Code ###
 .vscode/
+
+### Fault & benchmark temp directories ###
+results/**/.tmp-*/

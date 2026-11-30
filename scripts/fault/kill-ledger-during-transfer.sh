@@ -11,7 +11,7 @@ HOLD_LOCK_SEC="${HOLD_LOCK_SEC:-1.8}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
-OUT_DIR="build/fault-results"
+OUT_DIR="results/fault"
 mkdir -p "$OUT_DIR"
 
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -21,7 +21,7 @@ HOST_OS="$(uname -srm | tr -d '\r\n')"
 DOCKER_VERSION="$(docker --version 2>/dev/null | tr -d '\r\n' || echo unknown)"
 RESULT_FILE="$OUT_DIR/kill-ledger-$RUN_TS.json"
 
-TMP_DIR="build/fault-tmp-$$"
+TMP_DIR="results/fault/.tmp-$$"
 mkdir -p "$TMP_DIR"
 BLOCKER_PID=""
 CURL_PID=""
